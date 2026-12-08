@@ -132,6 +132,9 @@ if [ ! -f "$B/tp/libass.a" ]; then echo "== libass (ios)"
 
 # ---- which of the big libraries are built (tools/ios/build-deps.sh): the ones missing answer "not there" at run time ----
 HAVE=""; for l in sbprev:SB_HAVE_PREV sbdl:SB_HAVE_DL; do [ -f "$D/lib/lib${l%%:*}.a" ] && HAVE="$HAVE -D${l##*:}=1" || echo "   (no lib${l%%:*}.a yet: built without it)"; done
+# the native Home (SwiftUI, src/phone/ios/native): with a Swift compiler (Xcode's); without one the app's own Home, as before
+SWIFTC=""; [ -z "$CHECK" ] && [ "${SB_NATIVE:-1}" = 1 ] && SWIFTC="$(xcrun -f swiftc 2>/dev/null || true)"
+[ -n "$SWIFTC" ] && HAVE="$HAVE -DSB_NATIVE_SWIFT=1" || echo "   (no Swift compiler, or SB_NATIVE=0: the app's own Home, no native one)"
 CFLAGS="$CFLAGS$HAVE"
 [ "$(cat "$B/have.txt" 2>/dev/null)" = "$HAVE" ] || { rm -f "$B/obj/phone_ios_dlshim.c.o"; printf "%s" "$HAVE" > "$B/have.txt"; }   # (a library built or gone since: the table of names made again)
 # ---- the app ----
@@ -151,6 +154,16 @@ for f in $CORE "$ROOT"/src/ui/*.c $SCREENS "$ROOT"/src/main.c "$ROOT"/src/phone/
       *) $CC $CFLAGS -c "$f" -o "$o" ;;
     esac
   fi; OBJS+=("$o"); done
+# ---- the native Home (Swift): one object, the whole module at once ----
+SWIFTLIBS=""
+if [ -n "$SWIFTC" ]; then SO="$B/obj/native_swift.o"; NAT="$ROOT/src/phone/ios/native"
+  if [ ! -f "$SO" ] || [ -n "$(find "$NAT" "$ROOT/src/phone/s_home.c" -newer "$SO" | head -1)" ]; then echo "== native Home (Swift)"
+    "$SWIFTC" -target arm64-apple-ios$MIN -sdk "$SDK" -O -wmo -parse-as-library -swift-version 5 -module-name NativeHome \
+      -import-objc-header "$NAT/NativeHome-Bridging.h" -Xcc -I"$ROOT/src" -Xcc -DSB_IOS=1 -Xcc -DSB_PHONE=1 \
+      -c "$NAT"/*.swift -o "$SO"; fi
+  OBJS+=("$SO")
+  # Swift's runtime is iOS's own (/usr/lib/swift); the toolchain's small compatibility libraries are linked in
+  SWIFTLIBS="-L$SDK/usr/lib/swift -L$(dirname "$SWIFTC")/../lib/swift/iphoneos -Wl,-rpath,/usr/lib/swift -framework SwiftUI"; fi
 if [ -n "$CHECK" ]; then   # what the C objects still ask for that none of them (nor the two bundled libraries) has: the iOS layer's list, plus the libraries of build-deps.sh
   COBJ=(); for o in "${OBJS[@]}"; do [ -s "$o" ] && COBJ+=("$o"); done
   nm -g -U "${COBJ[@]}" "$B/tp/libass.a" "$B/tp/libtp.a" 2>/dev/null | awk 'NF==3{print $3}' | sort -u > "$B/defined.txt"
@@ -162,7 +175,7 @@ LIBS="$D/lib/libSDL2.a $D/lib/libcurl.a $D/lib/libmbedtls.a $D/lib/libmbedx509.a
 for l in sbprev sbdl; do [ -f "$D/lib/lib$l.a" ] && LIBS="$LIBS $D/lib/lib$l.a"; done
 [ -f "$D/lib/libSDL2main.a" ] && LIBS="$LIBS $D/lib/libSDL2main.a"
 [ -f "$D/lib/sbengine.framework/sbengine" ] || echo "   (no torrent engine yet: tools/ios/build-deps.sh engine)"
-$CXX $OPT -fobjc-arc -fobjc-link-runtime -o "$B/StremioOrigin.dbg" "${OBJS[@]}" "$B/tp/libass.a" "$B/tp/libtp.a" $LIBS -F"$VLC" -framework MobileVLCKit $FW -weak_framework CoreHaptics -lz -liconv -lresolv -lc++ -Wl,-dead_strip -Wl,-rpath,@executable_path/Frameworks
+$CXX $OPT -fobjc-arc -fobjc-link-runtime -o "$B/StremioOrigin.dbg" "${OBJS[@]}" "$B/tp/libass.a" "$B/tp/libtp.a" $LIBS $SWIFTLIBS -F"$VLC" -framework MobileVLCKit $FW -weak_framework CoreHaptics -lz -liconv -lresolv -lc++ -Wl,-dead_strip -Wl,-rpath,@executable_path/Frameworks
 # the build's id: the program's own UUID (LC_UUID: what atos and dwarfdump --uuid match) over SBBUILDID's dots
 # (core/applog.c), so Share logs, a crash report (X-SB-Build) and its record name the build its addresses belong to
 python3 - "$B/StremioOrigin.dbg" <<'PY'

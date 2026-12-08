@@ -1,0 +1,74 @@
+# Builds an unsigned .ipa on GitHub's macOS machines, to sign and install yourself (Sideloadly, AltStore, SideStore...).
+# Run it from the Actions tab (Build iOS app > Run workflow); the .ipa is the run's artifact.
+#
+# What this build has: everything in src/ (the native SwiftUI Home included), SDL2, curl on mbedTLS, VLCKit.
+# What it leaves out, as tools/ios/build.sh allows: the torrent engine, Gopeed's downloader and FFmpeg's seek previews
+# (they are built from the maintainer's own copies of their sources), and the private keys (Trakt, TMDB, the account
+# entries' secret). So torrents, downloads and seek previews are off in this build; the rest works as usual.
+name: Build iOS app
+
+on:
+  workflow_dispatch:
+    inputs:
+      native_home:
+        description: "Build with the native SwiftUI Home (1) or the app's own Home only (0)"
+        default: "1"
+  push:
+    branches: [ "native-home", "claude/**" ]
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      ORIGIN_BUILD: ${{ github.workspace }}/../origin-build
+      SB_NATIVE: ${{ github.event.inputs.native_home || '1' }}
+      JOBS: "3"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          xcodebuild -version
+          xcrun swiftc --version
+          echo "IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)" >> "$GITHUB_ENV"
+
+      - name: Cache the libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ORIGIN_BUILD }}/ios/deps
+            ${{ env.ORIGIN_BUILD }}/ios/vlckit
+          key: ios-deps-v1-${{ hashFiles('tools/ios/build-deps.sh', 'tools/ios/sdl-scenes.patch') }}
+
+      - name: Sources of the libraries
+        run: |
+          set -euo pipefail
+          P="$ORIGIN_BUILD"; mkdir -p "$P/src" "$P/mac" "$P/ios/vlckit"
+          dl() { curl -fsSL --retry 4 -o "$2" "$1"; }
+          [ -f "$P/src/mbedtls-3.6.2.tar.bz2" ] || dl https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2 "$P/src/mbedtls-3.6.2.tar.bz2"
+          [ -f "$P/src/curl-8.11.1.tar.xz" ] || dl https://curl.se/download/curl-8.11.1.tar.xz "$P/src/curl-8.11.1.tar.xz"
+          if [ ! -d "$P/mac/SDL2-2.30.12" ]; then dl https://github.com/libsdl-org/SDL/releases/download/release-2.30.12/SDL2-2.30.12.tar.gz "$RUNNER_TEMP/sdl.tgz"; tar -xzf "$RUNNER_TEMP/sdl.tgz" -C "$P/mac"; fi
+          if [ ! -d "$P/ios/vlckit/MobileVLCKit-binary" ]; then
+            dl https://download.videolan.org/pub/cocoapods/prod/MobileVLCKit-3.6.0-c73b779f-dd8bfdba.tar.xz "$RUNNER_TEMP/vlckit.tar.xz"
+            echo "1a5077beeb7bf943a3fbbb91523752e50a10d490a3046cb9808d906784ddbc36  $RUNNER_TEMP/vlckit.tar.xz" | shasum -a 256 -c -
+            tar -xJf "$RUNNER_TEMP/vlckit.tar.xz" -C "$P/ios/vlckit"; fi
+          SLICE="$(find "$P/ios/vlckit/MobileVLCKit-binary/MobileVLCKit.xcframework" -maxdepth 1 -type d -name 'ios-arm64*' ! -name '*simulator*' | head -1)"
+          [ -n "$SLICE" ] || { echo "no iPhone slice in VLCKit"; ls "$P/ios/vlckit/MobileVLCKit-binary/MobileVLCKit.xcframework"; exit 1; }
+          echo "VLCKIT=$SLICE" >> "$GITHUB_ENV"
+
+      - name: Libraries (SDL2, mbedTLS, curl)
+        run: bash tools/ios/build-deps.sh sdl mbedtls curl
+
+      - name: The app
+        run: bash tools/ios/build.sh
+
+      - name: The .ipa (unsigned)
+        run: bash tools/ios/ipa.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stremio-origin-ios-unsigned
+          path: dist/*.ipa
+          if-no-files-found: error

@@ -281,3 +281,75 @@ int board_saver_items(Item *out, int max) { Board *b = &B[0]; int n = 0; for (in
    Settings' pictures */
 int board_sample(Item *out, int max, char *rowTitle, int cap) { for (int d = 0; d < 2; d++) { Board *b = &B[d]; for (int i = 0; i < b->n; i++) if (b->rows[i].list.n > 0) {
       int n = 0; for (int k = 0; k < b->rows[i].list.n && n < max; k++) out[n++] = b->rows[i].list.items[k]; if (rowTitle && cap > 0) snprintf(rowTitle, cap, "%s", T(b->rows[i].def.title)); return n; } } return 0; }
+
+#ifdef SB_IOS
+/* ---- the native Home (iOS: SwiftUI, src/phone/ios/native/) reads Home's rows from here and acts through here.
+   Everything runs on the main thread between two passes of the loop (src/phone/ios/native_ios.c): the rows are
+   copied into Swift's own values at once, never kept as pointers. The rows are this page's own (the same loading,
+   order, retries and profile switches); only the drawing is SwiftUI's. ---- */
+#include "phone/ios/native/nh_bridge.h"
+#define NH_MAXR (MAXR + 4)
+typedef struct { int slot; char title[200], type[16]; int wide, n; const Item *items; } NhRow; /* slot: -2 Continue Watching, -4 Upcoming, -6 For you, i a catalog's row */
+static NhRow NR[NH_MAXR]; static int nNR, nWait;
+typedef struct { char id[SB_ID], type[16], name[256], bg[600], logo[600], genres[200], desc[1024]; } NhFeat; static NhFeat NF[NFEAT]; static int nNF;
+static unsigned nh_fnv(unsigned h, const char *s) { for (; s && *s; s++) h = (h ^ (unsigned char)*s) * 16777619u; return h; }
+static unsigned nh_fnvi(unsigned h, int v) { return (h ^ (unsigned)v) * 16777619u; }
+static void nh_add(int slot, const char *title, const char *type, int wide, const ItemList *l) { if (!l || l->n <= 0 || nNR >= NH_MAXR) return;
+  NhRow *r = &NR[nNR++]; r->slot = slot; snprintf(r->title, sizeof r->title, "%s", title); snprintf(r->type, sizeof r->type, "%s", type ? type : ""); r->wide = wide; r->n = l->n; r->items = l->items; }
+unsigned nh_prepare(void) { Board *b = me(); nNR = 0; nWait = 0;
+  if (b->lib != lib_version() && b->n) lib_rows(b); /* (Continue Watching and Upcoming: as the library is now) */
+  if (b->ordKey != lay_key()) home_order(b); /* (the person's order: Settings, another device, a switch of profile) */
+  for (int oi = 0; oi < b->nord; oi++) { int o = b->ord[oi];
+    if (o == -2) nh_add(-2, T("Continue Watching"), "", 1, &b->cw);
+    else if (o == -4) nh_add(-4, T("Upcoming episodes"), "series", 1, &b->up);
+    else if (o == -6 && SB_TASTE_ROW) { extern int ph_foryou_items(const Item **); ItemList fl; memset(&fl, 0, sizeof fl); const Item *fi; fl.n = ph_foryou_items(&fi); fl.items = (Item *)fi; nh_add(-6, T("For you"), "", 0, &fl); }
+    else if (o >= 0 && o < b->n) { HRow *r = &b->rows[o]; if (!r->got) { nWait++; continue; } nh_add(o, T(r->def.title), r->def.type, 0, &r->list); } } /* (-5 Live TV: the C page's own for now) */
+  { int ready = 0, total = 0; for (int i = 0; i < b->n; i++) { total++; ready += b->rows[i].got; } if (!F.n && (ready >= 2 || (total && ready == total))) feat_from_rows(b); }
+  nNF = 0; for (int i = 0; i < F.n && i < NFEAT; i++) { const Item *hi = &F.it[i]; const cJSON *hm = sb_meta_cached(hi->type, hi->id); Item full; if (hm) { sb_fill_item(&full, hm, hi->type); if (!full.poster[0]) snprintf(full.poster, sizeof full.poster, "%s", hi->poster); } else full = *hi;
+    NhFeat *f = &NF[nNF++]; snprintf(f->id, sizeof f->id, "%s", hi->id); snprintf(f->type, sizeof f->type, "%s", hi->type); snprintf(f->name, sizeof f->name, "%s", hi->name);
+    char buf[600]; const char *bg = sb_bg_mid(&full, buf, sizeof buf); snprintf(f->bg, sizeof f->bg, "%s", bg ? bg : ""); const char *lg = sb_logo_of(&full, buf, sizeof buf); snprintf(f->logo, sizeof f->logo, "%s", lg ? lg : "");
+    snprintf(f->genres, sizeof f->genres, "%s  \xc2\xb7  %s", T("Trending now"), !strcmp(hi->type, "series") ? T("Series") : T("Film")); { const cJSON *gg; int k = 0; cJSON_ArrayForEach(gg, js_arr(hm, "genres")) if (cJSON_IsString(gg) && k < 2) { size_t l = strlen(f->genres); snprintf(f->genres + l, sizeof f->genres - l, "  \xc2\xb7  %s", gg->valuestring); k++; } }
+    snprintf(f->desc, sizeof f->desc, "%s", js_str(hm, "description", hi->description)); }
+  /* what Swift compares to know the rows changed (a few thousand bytes hashed, a few times a second) */
+  unsigned h = 2166136261u; h = nh_fnvi(h, (int)b->gen); h = nh_fnvi(h, nWait); h = nh_fnvi(h, (int)lib_version()); h = nh_fnvi(h, i18n_rtl());
+  for (int i = 0; i < nNR; i++) { NhRow *r = &NR[i]; h = nh_fnvi(h, r->slot); h = nh_fnvi(h, r->n); h = nh_fnv(h, r->title); for (int k = 0; k < r->n; k++) { h = nh_fnv(h, r->items[k].id); h = nh_fnv(h, r->items[k].poster); h = nh_fnvi(h, (int)(r->items[k].progress * 1000)); } }
+  for (int i = 0; i < nNF; i++) { h = nh_fnv(h, NF[i].id); h = nh_fnv(h, NF[i].bg); h = nh_fnv(h, NF[i].logo); h = nh_fnv(h, NF[i].desc); }
+  return h; }
+int nh_rows(void) { return nNR; }
+int nh_waiting(void) { return nWait; }
+int nh_row_slot(int r) { return r >= 0 && r < nNR ? NR[r].slot : 0; }
+const char *nh_row_title(int r) { return r >= 0 && r < nNR ? NR[r].title : ""; }
+const char *nh_row_type(int r) { return r >= 0 && r < nNR ? NR[r].type : ""; }
+int nh_row_wide(int r) { return r >= 0 && r < nNR ? NR[r].wide : 0; }
+int nh_row_count(int r) { return r >= 0 && r < nNR ? NR[r].n : 0; }
+static const Item *nh_at(int r, int i) { return r >= 0 && r < nNR && i >= 0 && i < NR[r].n ? &NR[r].items[i] : NULL; }
+const char *nh_item_str(int r, int i, int field) { const Item *it = nh_at(r, i); if (!it) return "";
+  switch (field) { case NH_ID: return it->id; case NH_TYPE: return it->type; case NH_NAME: return it->name; case NH_POSTER: return it->poster; case NH_BACKGROUND: return it->background;
+    case NH_LOGO: return it->logo; case NH_META: return it->metaLine; case NH_EPNAME: return it->epName; default: return ""; } }
+float nh_item_progress(int r, int i) { const Item *it = nh_at(r, i); return it ? it->progress : 0; }
+int nh_item_shape(int r, int i) { const Item *it = nh_at(r, i); return it ? it->shape : 0; }
+int nh_item_new(int r, int i) { const Item *it = nh_at(r, i); return it ? it->newEp : 0; }
+/* the item a tap meant: where it was when Swift copied it, else (the rows changed since) the same id in that slot's row, else anywhere */
+static const Item *nh_find(int slot, int idx, const char *id, int *rowOut, int *idxOut) {
+  for (int r = 0; r < nNR; r++) if (NR[r].slot == slot) { if (idx >= 0 && idx < NR[r].n && !strcmp(NR[r].items[idx].id, id)) { *rowOut = r; *idxOut = idx; return &NR[r].items[idx]; }
+      for (int k = 0; k < NR[r].n; k++) if (!strcmp(NR[r].items[k].id, id)) { *rowOut = r; *idxOut = k; return &NR[r].items[k]; } }
+  for (int r = 0; r < nNR; r++) for (int k = 0; k < NR[r].n; k++) if (!strcmp(NR[r].items[k].id, id)) { *rowOut = r; *idxOut = k; return &NR[r].items[k]; }
+  return NULL; }
+void nh_open(int slot, int idx, const char *id) { int r, k; const Item *p = nh_find(slot, idx, id, &r, &k); if (!p) return; Item it = *p; int s = NR[r].slot;
+  focus(s, k); if (s == -6) { extern void ph_foryou_opened(int); ph_foryou_opened(k); } app_open_item(&it); }
+int nh_lib_has(const char *id) { return id && *id && lib_has(id); }
+void nh_lib_toggle(int slot, int idx, const char *id) { int r, k; const Item *p = nh_find(slot, idx, id, &r, &k); if (!p) return; Item it = *p; lib_toggle(&it); app_refresh_boards(); }
+int nh_feats(void) { return nNF; }
+const char *nh_feat_str(int i, int field) { if (i < 0 || i >= nNF) return "";
+  switch (field) { case NH_ID: return NF[i].id; case NH_TYPE: return NF[i].type; case NH_NAME: return NF[i].name; case NH_BACKGROUND: return NF[i].bg; case NH_LOGO: return NF[i].logo; case NH_META: return NF[i].genres; case NH_DESC: return NF[i].desc; default: return ""; } }
+static int nh_feat_index(int i, const char *id) { if (i >= 0 && i < F.n && !strcmp(F.it[i].id, id)) return i; for (int k = 0; k < F.n; k++) if (!strcmp(F.it[k].id, id)) return k; return -1; }
+void nh_feat_open(int i, const char *id) { int k = nh_feat_index(i, id); if (k >= 0) { F.idx = k; feat_act(0, k); } }
+void nh_feat_play(int i, const char *id) { int k = nh_feat_index(i, id); if (k >= 0) { F.idx = k; feat_act(1, k); } }
+void nh_feat_lib(int i, const char *id) { int k = nh_feat_index(i, id); if (k >= 0) { Item it = F.it[k]; lib_toggle(&it); app_refresh_boards(); } }
+void nh_reload(void) { load(me(), 0); }
+const char *nh_tr(const char *en) { return T(en); }
+int nh_rtl(void) { return i18n_rtl(); }
+void nh_go(int where) { extern void ph_search_open(void); extern void ph_sheet_close(void);
+  switch (where) { case NH_GO_LIBRARY: ph_sheet_close(); app_go(SCR_LIB, NULL, 1); break; case NH_GO_DOWNLOADS: ph_sheet_close(); app_go(SCR_DISC, NULL, 1); break;
+    case NH_GO_SEARCH: ph_sheet_close(); ph_search_open(); break; case NH_GO_SETTINGS: app_go(SCR_SET, NULL, 0); break; case NH_GO_PROFILES: pplat_haptic_k(HK_TICK, 0.5f); whos_open(0); break; default: break; } }
+#endif

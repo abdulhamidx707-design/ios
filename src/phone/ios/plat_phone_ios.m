@@ -510,6 +510,7 @@ void ios_gl_guard(void) {
 void ios_frame_pace(void) {
   ios_beat++; /* (the freeze watch's sign that frames are drawn) */
   ios_gl_guard(); ios_film_tick(); /* (an iPad's film window: what it asked of the app, between two frames) */
+  { extern int ios_native_up(void); if (ios_native_up()) return; } /* (the native Home up: nothing drawn, the main thread is UIKit's; never held waiting for the screen) */
   static double last, period; double now = CACurrentMediaTime(); if (now - last < 0.002) return; /* (asked twice in one frame: once) */
   if (period <= 0) { NSInteger hz = UIScreen.mainScreen.maximumFramesPerSecond; period = 1.0 / (hz > 0 ? hz : 60); }
   if (last > 0 && getenv("SB_DYNRES")) draw_scale_watch(now - last, period); /* (off: on a phone tried it bought no speed and each step re-laid the page out mid-use; SB_DYNRES=1 brings it back) */

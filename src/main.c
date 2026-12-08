@@ -545,6 +545,9 @@ int main(int argc, char **argv) {
     video_ss_tick(); /* (the TV's screen-saver request from the first menu: a few flag checks a frame) */
     { extern void crashrep_tick(void); crashrep_tick(); } /* (a waiting crash report, once the app has run a few seconds) */
     app_tick(dt); splash_tick(dt);
+#ifdef SB_IOS
+    { extern int ios_native_frame(void); if (ios_native_frame()) { img_release_unused(0); frame++; continue; } } /* Home drawn by SwiftUI (src/phone/ios/native_ios.c): the app ticked, nothing drawn, the main thread given to UIKit */
+#endif
     Uint32 tA = SDL_GetTicks();
     { extern uint32_t hub_frame_clear(uint32_t page, int live); int lv = player_live(); gfx_begin(hub_frame_clear(lv ? RGBA(0, 0, 0, 0) : PAGE, lv)); } /* the video plane shows through the transparent window; All channels covering it all: cleared to its own colour (its base then costs nothing) */
 #ifdef SB_MAC
