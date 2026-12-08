@@ -13,12 +13,15 @@ on:
       native_home:
         description: "Build with the native SwiftUI Home (1) or the app's own Home only (0)"
         default: "1"
+      runner:
+        description: "GitHub's Mac to build on (macos-15-intel, macos-15, macos-14...)"
+        default: "macos-15-intel"
   push:
     branches: [ "native-home", "claude/**" ]
 
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }} # (Intel by default: the Apple-chip Macs are often out of capacity)
     timeout-minutes: 90
     env:
       ORIGIN_BUILD: ${{ github.workspace }}/../origin-build
